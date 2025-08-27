@@ -126,7 +126,7 @@ class PrestationController extends ApiInterface
      */
     #[OA\Post(
         summary: "Création multiple prestations",
-        description: "Permet de créer plusieurs prestations",
+        description: "Permet de créer plusieurs prestations pour un même client",
         requestBody: new OA\RequestBody(
             required: true,
             content: new OA\MediaType(
@@ -135,20 +135,18 @@ class PrestationController extends ApiInterface
                     type: "object",
                     properties: [
                         new OA\Property(
-                            property: "prestations",
+                            property: "identifiantClient",
+                            type: "string",
+                            description: "Identifiant du client"
+                        ),
+                        new OA\Property(
+                            property: "avantages",
                             type: "array",
-                            description: "Liste des prestations à créer",
-                            items: new OA\Items(
-                                type: "object",
-                                properties: [
-                                    new OA\Property(property: "avantage", type: "string", description: "L'avantage"),
-                                    new OA\Property(property: "identifiantClient", type: "string", description: "Identifiant du client"),
-
-                                ],
-
-                            )
+                            description: "Liste des IDs d'avantages",
+                            items: new OA\Items(type: "integer")
                         )
                     ],
+
                 )
             )
         ),
@@ -164,32 +162,37 @@ class PrestationController extends ApiInterface
         try {
             $data = json_decode($request->getContent(), true);
 
-            if (!isset($data['prestations']) || !is_array($data['prestations'])) {
-                throw new \InvalidArgumentException("Le champ 'prestations' est requis et doit être un tableau.");
+            if (!isset($data['identifiantClient']) || !isset($data['avantages']) || !is_array($data['avantages'])) {
+                throw new \InvalidArgumentException("Les champs 'identifiantClient' et 'avantages' (tableau) sont requis.");
             }
 
             $prestations = [];
-            foreach ($data['prestations'] as $item) {
+            foreach ($data['avantages'] as $avantageId) {
+                $avantage = $avantageRepository->find($avantageId);
+                if (!$avantage) {
+                    throw new \InvalidArgumentException("Avantage introuvable pour l’ID: " . $avantageId);
+                }
+
                 $prestation = new Prestation();
-                $avantage = $avantageRepository->find($item['avantage']);
-                $prestation->setIdentifiantClient($item['identifiantClient'] ?? null);
+                $prestation->setIdentifiantClient($data['identifiantClient']);
                 $prestation->setAvantage($avantage);
                 $prestation->setPourcentage($avantage->getPourcentage());
                 $prestation->setCreatedAt(new \DateTime());
                 $prestation->setUpdatedAt(new \DateTime());
 
-                $prestationRepository->add($prestation, false); // flush en batch
+                $prestationRepository->add($prestation, false); 
                 $prestations[] = $prestation;
             }
 
-            $response = $this->responseData($prestations, 'group_prestation', ['Content-Type' => 'application/json']);
+          
+
+            return $this->responseData($prestations, 'group_prestation', ['Content-Type' => 'application/json']);
         } catch (\Exception $exception) {
             $this->setMessage($exception->getMessage());
-            $response = $this->response('[]');
+            return $this->response('[]');
         }
-
-        return $response;
     }
+
 
 
 
@@ -243,7 +246,7 @@ class PrestationController extends ApiInterface
      */
     #[OA\Put(
         summary: "Mise à jour multiple prestations",
-        description: "Permet de mettre à jour plusieurs prestations en un seul appel",
+        description: "Permet de mettre à jour plusieurs prestations pour un même client en un seul appel",
         requestBody: new OA\RequestBody(
             required: true,
             content: new OA\MediaType(
@@ -252,6 +255,11 @@ class PrestationController extends ApiInterface
                     type: "object",
                     properties: [
                         new OA\Property(
+                            property: "identifiantClient",
+                            type: "string",
+                            description: "Identifiant du client (appliqué à toutes les prestations)"
+                        ),
+                        new OA\Property(
                             property: "prestations",
                             type: "array",
                             description: "Liste des prestations à mettre à jour",
@@ -259,13 +267,14 @@ class PrestationController extends ApiInterface
                                 type: "object",
                                 properties: [
                                     new OA\Property(property: "id", type: "integer", description: "ID de la prestation"),
-                                    new OA\Property(property: "avantage", type: "integer", description: "ID de l'avantage associé"),
-                                    new OA\Property(property: "identifiantClient", type: "string", description: "Identifiant du client"),
+                                    new OA\Property(property: "avantage", type: "integer", description: "Nouvel ID de l'avantage associé")
                                 ],
 
                             )
                         )
-                    ]
+                    ],
+                    required: ["identifiantClient", "prestations"]
+
                 )
             )
         ),
@@ -276,17 +285,19 @@ class PrestationController extends ApiInterface
             new OA\Response(response: 404, description: "Prestation non trouvée")
         ]
     )]
-    public function updateMultiple(Request $request, AvantageRepository $avantageRepository, PrestationRepository $prestationRepository): Response
-    {
+    public function updateMultiple(
+        Request $request,
+        AvantageRepository $avantageRepository,
+        PrestationRepository $prestationRepository
+    ): Response {
         try {
             $data = json_decode($request->getContent(), true);
 
-            if (!isset($data['prestations']) || !is_array($data['prestations'])) {
-                throw new \InvalidArgumentException("Le champ 'prestations' est requis et doit être un tableau.");
+            if (!isset($data['identifiantClient']) || !isset($data['prestations']) || !is_array($data['prestations'])) {
+                throw new \InvalidArgumentException("Les champs 'identifiantClient' et 'prestations' (tableau) sont requis.");
             }
 
             $prestations = [];
-
             foreach ($data['prestations'] as $item) {
                 $prestation = $prestationRepository->find($item['id'] ?? 0);
 
@@ -294,32 +305,30 @@ class PrestationController extends ApiInterface
                     throw new \RuntimeException("Prestation avec l'ID {$item['id']} non trouvée.");
                 }
 
-                if (isset($item['identifiantClient'])) {
-                    $prestation->setIdentifiantClient($item['identifiantClient']);
-                }
+                $prestation->setIdentifiantClient($data['identifiantClient']);
 
                 if (isset($item['avantage'])) {
                     $avantage = $avantageRepository->find($item['avantage']);
+                    if (!$avantage) {
+                        throw new \InvalidArgumentException("Avantage introuvable pour l’ID: " . $item['avantage']);
+                    }
                     $prestation->setAvantage($avantage);
                     $prestation->setPourcentage($avantage->getPourcentage());
                 }
 
                 $prestation->setUpdatedAt(new \DateTime());
 
-                $prestationRepository->add($prestation, false); // batch update
+                $prestationRepository->add($prestation, false); 
                 $prestations[] = $prestation;
             }
 
-            $prestationRepository->flush(); // un seul flush pour tout
-
-            $response = $this->responseData($prestations, 'group_prestation', ['Content-Type' => 'application/json']);
+            return $this->responseData($prestations, 'group_prestation', ['Content-Type' => 'application/json']);
         } catch (\Exception $exception) {
             $this->setMessage($exception->getMessage());
-            $response = $this->response('[]');
+            return $this->response('[]');
         }
-
-        return $response;
     }
+
 
 
     #[Route('/delete/{id}',  methods: ['DELETE'])]
